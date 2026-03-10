@@ -1,6 +1,7 @@
 import glob
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import tqdm
 
@@ -26,7 +27,7 @@ BLINK_FILE_PATTERN = "*blinks.csv"
 ANNOTATION_FILENAME = "annotations.csv"
 
 CONFIDENCE_THRESHOLD = 0.5
-DURATION_THRESHOLD = 75 / 1000  # 75 ms in seconds
+DURATION_THRESHOLD = 100 / 1000  # 75 ms in seconds
 INTERPOLATION_THRESHOLD = 300 / 1000
 
 
@@ -301,7 +302,7 @@ def preprocess_colet_data(
         eye_df,
         gaps_to_fill_df,
         column="pupil_diameter",
-        max_gap=INTERPOLATION_THRESHOLD,
+        max_gap=np.inf,
     )
     gaze_df_inter = interpolate_gaze(
         eye_df,
@@ -349,6 +350,16 @@ def preprocess_nback_data(
         openness_threshold=0.5,
     )
 
+    # Rename some columns to be consistent with Colet dataset
+    eye_df.rename(
+        columns={
+            "point_screen_x": "gaze_point_screen_x",
+            "point_screen_y": "gaze_point_screen_y",
+            "pupil_diameter_mm": "pupil_diameter",
+        },
+        inplace=True,
+    )
+
     if verbose:
         print(
             f"Identified {len(gaps_to_fill_df[gaps_to_fill_df['is_blink']])} blinks and {len(gaps_to_fill_df)} low confidence gaps to fill."
@@ -373,7 +384,7 @@ def preprocess_nback_data(
         print(f"Removed {n_to_remove} low confidence samples from the window.")
 
     # Remove outliers
-    outliers_df = detect_outliers(eye_df, column="pupil_diameter_mm", n_multiplier=10)
+    outliers_df = detect_outliers(eye_df, column="pupil_diameter", n_multiplier=10)
     eye_df = eye_df[~eye_df["timestamp_sec"].isin(outliers_df["timestamp_sec"])]
     if verbose:
         print(
@@ -399,8 +410,8 @@ def preprocess_nback_data(
     # TEMP FIX
     M_WIDTH_MM, M_HEIGHT_MM = 582, 363
     # Replace screen point x,y by gaze_point x,y using the screen size
-    eye_df["gaze_point_x"] = eye_df["point_screen_x"] * M_WIDTH_MM
-    eye_df["gaze_point_y"] = eye_df["point_screen_y"] * M_HEIGHT_MM
+    eye_df["gaze_point_x"] = eye_df["gaze_point_screen_x"] * M_WIDTH_MM
+    eye_df["gaze_point_y"] = eye_df["gaze_point_screen_y"] * M_HEIGHT_MM
 
     # Calculate gaze angles
     eye_df["gaze_angle_delta_deg"] = calculate_gaze_angular_delta(
@@ -411,27 +422,17 @@ def preprocess_nback_data(
     pupil_df_inter = interpolate_pupil_data(
         eye_df,
         gaps_to_fill_df,
-        column="pupil_diameter_mm",
-        max_gap=INTERPOLATION_THRESHOLD,
+        column="pupil_diameter",
+        max_gap=np.inf,
     )
     gaze_df_inter = interpolate_gaze(
         eye_df,
         gaps_to_fill_df,
-        columns=["gaze_angle_delta_deg", "point_screen_x", "point_screen_y"],
+        columns=["gaze_angle_delta_deg", "gaze_point_screen_x", "gaze_point_screen_y"],
         max_gap=INTERPOLATION_THRESHOLD,
     )
 
     # Finally, calculate gaze angular velocity
     gaze_df_inter["gaze_angular_velocity"] = calculate_angular_velocity(gaze_df_inter)
-
-    # Rename some columns to be consistent with Colet dataset
-    gaze_df_inter.rename(
-        columns={
-            "point_screen_x": "gaze_point_screen_x",
-            "point_screen_y": "gaze_point_screen_y",
-            "pupil_diameter_mm": "pupil_diameter",
-        },
-        inplace=True,
-    )
 
     return eye_df, gaze_df_inter, pupil_df_inter, gaps_to_fill_df
