@@ -287,6 +287,7 @@ def calculate_fixations_saccades_ivt(
                         - group["gaze_angle_delta_deg"].iloc[0]
                     ),
                     "peak_velocity": group["gaze_angular_velocity"].max(),
+                    "velocity": group["gaze_angular_velocity"].mean(),
                 }
             )
         else:
@@ -458,6 +459,9 @@ def calculate_fixations_saccades_idt(
                         "peak_velocity": eye_df["gaze_angular_velocity"]
                         .iloc[start_idx:stop_idx]
                         .max(),
+                        "velocity": eye_df["gaze_angular_velocity"]
+                        .iloc[start_idx:stop_idx]
+                        .mean(),
                     }
                 )
         else:
@@ -486,6 +490,9 @@ def calculate_fixations_saccades_idt(
                     "peak_velocity": eye_df["gaze_angular_velocity"]
                     .iloc[start_idx:stop_idx]
                     .max(),
+                    "velocity": eye_df["gaze_angular_velocity"]
+                    .iloc[start_idx:stop_idx]
+                    .mean(),
                 }
             )
     saccades_df_idt = pd.DataFrame(saccades_rows)

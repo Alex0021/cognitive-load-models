@@ -98,6 +98,7 @@ def load_nback_dataset(
     task_ids: list[int],
     trial_ids: list[int],
     f_des: int = 60,
+    verbose: bool = False,
 ):
     """
     Loads the n-back dataset for the specified subjects, task IDs, and trial IDs.
@@ -108,10 +109,14 @@ def load_nback_dataset(
     :param subject_ids: A list of subject UIDs to load.
     :param task_ids: A list of task IDs to load.
     :param trial_ids: A list of trial IDs to load.
+    :param verbose: If should output debug info to stdout
     :return: A pandas DataFrame containing the loaded eye-tracking data with annotations.
     """
+    stats = {
+        "resampled_trials": [],
+    }
     all_eye_df = pd.DataFrame()
-    for subject_id in tqdm.tqdm(subject_ids, desc="Loading subjects"):
+    for subject_id in tqdm.tqdm(subject_ids, desc="Loading subjects", ncols=80):
         subject_dir = dataset_dir / subject_id
         if not subject_dir.exists():
             print(f"Warning: Subject directory {subject_dir} does not exist. Skipping.")
@@ -140,9 +145,10 @@ def load_nback_dataset(
                 if (
                     eye_df["timestamp"].diff().median() > 1.0 / f_des
                 ):  # If median sampling interval is greater than 50 ms
-                    print(
-                        f"    Warning: Detected irregular sampling in {eye_data_path}. Interpolating missing data."
-                    )
+                    if verbose:
+                        print(
+                            f"    Warning: Detected irregular sampling in {eye_data_path}. Interpolating missing data."
+                        )
                     eye_df["timestamp"] = pd.to_timedelta(eye_df["timestamp"], unit="s")
                     eye_df.set_index("timestamp", inplace=True)
                     eye_df = eye_df.resample(f"{1000 / f_des:.2f}ms").interpolate(
@@ -152,6 +158,7 @@ def load_nback_dataset(
                     eye_df["timestamp"] = eye_df[
                         "timestamp"
                     ].dt.total_seconds()  # Convert back to seconds
+                    stats["resampled_trials"].append(subject_id)
 
                 # Load nback test results to get the "n" level for this trial
                 nback_results_path = data_path / "nback_data.csv"
@@ -173,6 +180,12 @@ def load_nback_dataset(
 
     all_eye_df.rename(columns={"timestamp": "timestamp_sec"}, inplace=True)
     all_eye_df.drop(columns=["openness_validity"], inplace=True, errors="ignore")
+
+    if len(stats["resampled_trials"]) > 0:
+        print(f"WARNING :: Resampled {len(stats['resampled_trials'])} trials @60Hz")
+        print(
+            "From the following subjects: " + " | ".join(set(stats["resampled_trials"]))
+        )
 
     return all_eye_df
 

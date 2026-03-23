@@ -30,3 +30,6 @@ local/
 
 data/
 datasets/
+models/
+
+*.env

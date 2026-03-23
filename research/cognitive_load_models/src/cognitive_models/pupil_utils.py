@@ -65,7 +65,7 @@ def lhipa(eye_df: pd.DataFrame, wavelet_type: str = "sym16") -> float:
     w = pywt.Wavelet(wavelet_type)
     max_level = pywt.dwt_max_level(len(data), w.dec_len)
 
-    hif, lof = 1, int(max_level / 2)
+    hif, lof = 1, np.ceil(max_level / 2)
 
     if hif == lof:
         print(
@@ -251,11 +251,7 @@ class RIPA2(RealtimeFeatures):
         self._delta: int = self.M_VLF - self.M_LF
 
         # Output buffers
-        self._usable_range = buffer_size - self._vlf_window_size
-        self.vlf_signal: deque[float] = deque(maxlen=buffer_size)
-        self.lf_signal: deque[float] = deque(maxlen=buffer_size)
-        self.ripa2_raw: deque[float] = deque(maxlen=self._usable_range)
-        self.ripa2_smooth: deque[float] = deque(maxlen=self._usable_range)
+        self._initialize_buffers(buffer_size)
 
         # Moving-average smoothing kernel
         self._smooth_kernel = None
@@ -265,6 +261,13 @@ class RIPA2(RealtimeFeatures):
 
         # Internal sample counter (gates output until VLF window is full)
         self._n_samples: int = 0
+
+    def _initialize_buffers(self, buffer_size: int) -> None:
+        self._usable_range = buffer_size - self._vlf_window_size
+        self.vlf_signal: deque[float] = deque(maxlen=buffer_size)
+        self.lf_signal: deque[float] = deque(maxlen=buffer_size)
+        self.ripa2_raw: deque[float] = deque(maxlen=self._usable_range)
+        self.ripa2_smooth: deque[float] = deque(maxlen=self._usable_range)
 
     def _on_new_sample(self) -> None:
         self._n_samples += 1
@@ -296,7 +299,7 @@ class RIPA2(RealtimeFeatures):
 
         raw_arr = np.array(self.ripa2_raw)
         k = len(self._smooth_kernel)
-        if len(raw_arr) >= k and self._smooth_kernel:
+        if len(raw_arr) >= k and self._smooth_kernel is not None:
             smoothed = float(
                 np.convolve(raw_arr, self._smooth_kernel, mode="valid")[-1]
             )
@@ -311,7 +314,7 @@ class RIPA2(RealtimeFeatures):
         buf = np.concatenate([buf[-(2 * self.M_VLF + 1) :], samples])
 
         self._n_samples += len(samples)
-        if self._n_samples < 2 * self.M_VLF + 1:
+        if len(buf) < 2 * self.M_VLF + 1:
             return
 
         vlf_values = np.convolve(buf, self._h_vlf, mode="valid")
@@ -323,7 +326,7 @@ class RIPA2(RealtimeFeatures):
             lf_values**2 - vlf_values**2, self.RIPA2_MIN, self.RIPA2_MAX
         )
 
-        if self._smooth_kernel:
+        if self._smooth_kernel is not None:
             smoothed_values = np.convolve(
                 ripa2_values, self._smooth_kernel, mode="valid"
             )
@@ -341,16 +344,16 @@ class RIPA2(RealtimeFeatures):
         """True once the VLF window is satisfied (not just buffer full)."""
         return self._n_samples >= 2 * self.M_VLF + 1
 
-    def current_ripa2(self) -> float | None:
-        """Latest raw RIPA2 value, or None if not yet ready."""
+    def current_ripa2(self) -> float:
+        """Latest raw RIPA2 value, or NaN if not yet ready."""
         if not self.ripa2_raw:
-            return None
+            return np.nan
         return self.ripa2_raw[-1]
 
-    def current_ripa2_smooth(self) -> float | None:
-        """Latest smoothed RIPA2 value, or None if not yet ready."""
+    def current_ripa2_smooth(self) -> float:
+        """Latest smoothed RIPA2 value, or NaN if not yet ready."""
         if not self.ripa2_smooth:
-            return None
+            return np.nan
         return self.ripa2_smooth[-1]
 
     def get_smoothed_ripa2_series(self) -> np.ndarray:
@@ -365,6 +368,12 @@ class RIPA2(RealtimeFeatures):
         self.ripa2_raw.clear()
         self.ripa2_smooth.clear()
         self._n_samples = 0
+
+    def set_new_buffer_size(self, new_buffer_size: int) -> None:
+        """Flushes the current buffers and sets a new buffer size."""
+        self.flush()
+        self.raw = deque(maxlen=new_buffer_size)
+        self._initialize_buffers(new_buffer_size)
 
 
 class WaveletFeature(RealtimeFeatures):
@@ -391,20 +400,25 @@ class WaveletFeature(RealtimeFeatures):
         self._sample_count_since_last_update = 0
 
         self._wv = pywt.Wavelet(self.WAVELET_TYPE)
-        if level > pywt.dwt_max_level(buffer_size, self._wv.dec_len):
-            raise ValueError(
-                f"buffer_size ({buffer_size}) is too small for the chosen wavelet and level."
-            )
         self._min_valid_samples = 2 ** (level - 1) * self._wv.dec_len
         # Initialize additional buffers
+        self._initialize_buffers(buffer_size, level)
+
+    def _initialize_buffers(self, buffer_size, level) -> None:
+        max_lev = pywt.dwt_max_level(buffer_size, self._wv.dec_len)
+        if level > max_lev:
+            print(
+                f"Warning: buffer_size ({buffer_size}) is too small for the chosen wavelet and level."
+            )
+            level = max_lev
         # Level 1 --> Level N wavelet coefficients (with Nth level having the CA coeffs)
         # Should be adapted to the length of every level
         self._num_valid_samples_per_level = [
-            buffer_size // (2**i) - self._wv.dec_len for i in range(1, level + 1)
+            buffer_size // (2**i) - self._wv.dec_len for i in range(level, -1, -1)
         ]
-        self._buffers = [
+        self._buffers = [deque(maxlen=self._num_valid_samples_per_level[0])] + [
             deque(maxlen=self._num_valid_samples_per_level[i]) for i in range(level)
-        ] + [deque(maxlen=self._num_valid_samples_per_level[-1])]  # Last one for CA
+        ]
 
     def _on_new_sample(self) -> None:
         self._total_samples += 1
@@ -419,9 +433,9 @@ class WaveletFeature(RealtimeFeatures):
             return
 
         data = self.as_array()
-        coeffs = pywt.wavedec(data, self._wv, level=self._level, mode="per")
+        coeffs = pywt.wavedec(data, self._wv, level=self._level, mode="periodization")
 
-        for i, coeff in enumerate(coeffs[::-1]):
+        for i, coeff in enumerate(coeffs):
             margin = self._wv.dec_len // 2
             self._buffers[i].extend(
                 coeff[margin:-margin]
@@ -450,10 +464,11 @@ class WaveletFeature(RealtimeFeatures):
         k = max(1, int(smoothing_window_s * self.sample_rate))
         kernel = np.ones(k) / k
         for buf in self._buffers:
+            buf = np.array(buf)
             if len(buf) >= k:
-                smoothed = np.convolve(np.array(buf), kernel, mode="valid")
+                smoothed = np.convolve(buf, kernel, mode="valid")
                 smoothed_coeffs.append(smoothed)
-            elif buf:
+            elif len(buf) > 0:
                 smoothed_coeffs.append(np.array([float(np.mean(buf))]))
             else:
                 smoothed_coeffs.append(np.array([np.nan]))
@@ -462,13 +477,14 @@ class WaveletFeature(RealtimeFeatures):
     def get_last_smoothed_coefficients(self, smoothing_size: int) -> list[float | None]:
         smoothed_coeffs = []
         for buf in self._buffers:
+            buf = np.array(buf)
+            coeff = np.nan
             if len(buf) >= smoothing_size:
-                smoothed = float(np.mean(np.abs(buf[-smoothing_size:])))
-                smoothed_coeffs.append(smoothed)
-            elif buf:
-                smoothed_coeffs.append(float(np.mean(np.abs(buf))))
-            else:
-                smoothed_coeffs.append(np.nan)
+                coeff = np.mean(np.abs(buf[-smoothing_size:]))
+            elif len(buf) > 0:
+                coeff = np.mean(np.abs(buf))
+            smoothed_coeffs.append(coeff)
+
         return smoothed_coeffs
 
     def flush(self) -> None:
@@ -476,3 +492,86 @@ class WaveletFeature(RealtimeFeatures):
         for buf in self._buffers:
             buf.clear()
         self._total_samples = 0
+
+    def set_new_buffer_size(self, new_buffer_size: int) -> None:
+        """Flushes the current buffers and sets a new buffer size."""
+        self.flush()
+        self.raw = deque(maxlen=new_buffer_size)
+        self._initialize_buffers(new_buffer_size, self._level)
+
+
+class LHIPA(RealtimeFeatures):
+    """
+    Real-time LHIPA implementation using wavelet decomposition and modmax.
+    """
+
+    WAVELET_TYPE = "sym16"
+
+    def __init__(self, sample_rate: float = 60.0, buffer_size: int = 300):
+        super().__init__(buffer_size, sample_rate)
+        self._wv = pywt.Wavelet(self.WAVELET_TYPE)
+        self._max_level = pywt.dwt_max_level(buffer_size, self._wv.dec_len)
+        if self._max_level < 2:
+            raise ValueError(
+                f"buffer_size ({buffer_size}) is too small for the chosen wavelet."
+            )
+        self._total_samples = 0
+        self._latest_lhipa: float | None = None
+
+    def _on_new_sample(self) -> None:
+        self._total_samples += 1
+        if self._total_samples % self.buffer_size == 0:
+            self._latest_lhipa = self._compute_lhipa()
+
+    def push_batch(self, samples: NDArray[np.float32]) -> None:
+        self._total_samples += len(samples)
+        self.raw.extend(samples)
+        self._latest_lhipa = self._compute_lhipa()
+
+    def _compute_lhipa(self) -> float | None:
+        data = self.as_array()
+        hif, lof = 1, np.ceil(self._max_level / 2)
+
+        if len(self.raw) < self._wv.dec_len * (2**lof):
+            return np.nan
+
+        if hif == lof:
+            print(
+                "Warning: hif and lof are equal, which may lead to issues in LHIPA computation"
+            )
+            return np.nan
+
+        cD_H = pywt.downcoef("d", data, self._wv, level=hif, mode="periodization")
+        cD_L = pywt.downcoef("d", data, self._wv, level=lof, mode="periodization")
+
+        # Normalize
+        cD_H /= np.sqrt(2**hif)
+        cD_L /= np.sqrt(2**lof)
+
+        # Check for zero values in cD_H to avoid division by zero
+        cD_H[cD_H == 0.0] = EPSILON
+
+        cD_LH = (
+            cD_L / cD_H[[i for i in range(len(cD_H)) if i % (2 ** (lof - hif)) == 0]]
+        )
+
+        # Modmax
+        cD_LHm = modmax(cD_LH)
+
+        # Universal threshold for noise estimation
+        lambda_univ = np.std(cD_LHm) * np.sqrt(2.0 * np.log2(len(cD_LHm)))
+        cD_LHt = pywt.threshold(cD_LHm, lambda_univ, mode="less")
+
+        duration = len(self.raw) / self.sample_rate
+
+        return (cD_LHt > 0).sum() / duration
+
+    def current_lhipa(self) -> float | None:
+        """Latest LHIPA value, or None if not yet ready."""
+        return self._latest_lhipa
+
+    def set_new_buffer_size(self, new_buffer_size: int) -> None:
+        """Flushes the current buffers and sets a new buffer size."""
+        self.flush()
+        self.raw = deque(maxlen=new_buffer_size)
+        self._max_level = pywt.dwt_max_level(new_buffer_size, self._wv.dec_len)
